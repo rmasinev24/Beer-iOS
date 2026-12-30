@@ -24,83 +24,38 @@ jobs:
             -destination 'platform=iOS Simulator,name=iPhone 16' \
             CODE_SIGNING_ALLOWED=NO
 
-  signed-ipa:
+  build-unsigned-ipa:
+    name: Build unsigned IPA for Feather
     runs-on: macos-15
-    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
-    env:
-      CERT_B64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
-      CERT_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
-      PROFILE_B64: ${{ secrets.IOS_PROVISION_PROFILE_BASE64 }}
-      TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
-      KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
-      - name: Check signing secrets
-        id: signing
-        run: |
-          if [ -n "$CERT_B64" ] && [ -n "$CERT_PASSWORD" ] && [ -n "$PROFILE_B64" ] && [ -n "$TEAM_ID" ] && [ -n "$KEYCHAIN_PASSWORD" ]; then
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "Signing secrets are missing. Configure them to export an IPA."
-          fi
       - name: Install XcodeGen
-        if: steps.signing.outputs.ready == 'true'
         run: brew install xcodegen
       - name: Generate Xcode project
-        if: steps.signing.outputs.ready == 'true'
         run: xcodegen generate
-      - name: Import Apple signing assets
-        if: steps.signing.outputs.ready == 'true'
+      - name: Build iOS app without signing
         run: |
-          CERT="$RUNNER_TEMP/beer-cert.p12"
-          PROFILE="$RUNNER_TEMP/beer-profile.mobileprovision"
-          KEYCHAIN="$RUNNER_TEMP/beer.keychain-db"
-          echo "$CERT_B64" | base64 --decode > "$CERT"
-          echo "$PROFILE_B64" | base64 --decode > "$PROFILE"
-          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
-          security set-keychain-settings -lut 21600 "$KEYCHAIN"
-          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
-          security import "$CERT" -P "$CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
-          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
-          security list-keychains -d user -s "$KEYCHAIN"
-          security default-keychain -s "$KEYCHAIN"
-          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
-          security cms -D -i "$PROFILE" > "$RUNNER_TEMP/profile.plist"
-          PROFILE_UUID=$(/usr/libexec/PlistBuddy -c 'Print UUID' "$RUNNER_TEMP/profile.plist")
-          PROFILE_NAME=$(/usr/libexec/PlistBuddy -c 'Print Name' "$RUNNER_TEMP/profile.plist")
-          echo "PROFILE_UUID=$PROFILE_UUID" >> "$GITHUB_ENV"
-          echo "PROFILE_NAME=$PROFILE_NAME" >> "$GITHUB_ENV"
-          cp "$PROFILE" "$HOME/Library/MobileDevice/Provisioning Profiles/$PROFILE_UUID.mobileprovision"
-      - name: Archive signed app
-        if: steps.signing.outputs.ready == 'true'
+          xcodebuild build \
+            -project Beer.xcodeproj \
+            -scheme Beer \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO
+      - name: Package unsigned IPA
         run: |
-          xcodebuild archive -project Beer.xcodeproj -scheme Beer -configuration Release \
-            -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/Beer.xcarchive" \
-            DEVELOPMENT_TEAM="$TEAM_ID" CODE_SIGN_STYLE=Manual \
-            CODE_SIGN_IDENTITY="Apple Distribution" \
-            PROVISIONING_PROFILE_SPECIFIER="$PROFILE_NAME"
-      - name: Export Ad Hoc IPA
-        if: steps.signing.outputs.ready == 'true'
-        run: |
-          cat > "$RUNNER_TEMP/ExportOptions.plist" <<PLIST
-          <?xml version="1.0" encoding="UTF-8"?>
-          <plist version="1.0"><dict>
-          <key>method</key><string>ad-hoc</string>
-          <key>teamID</key><string>$TEAM_ID</string>
-          <key>signingStyle</key><string>manual</string>
-          <key>provisioningProfiles</key><dict>
-          <key>com.rmasinev24.Beer</key><string>$PROFILE_NAME</string>
-          </dict>
-          </dict></plist>
-          PLIST
-          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/Beer.xcarchive" \
-            -exportPath "$RUNNER_TEMP/export" -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist"
-      - name: Upload IPA artifact
-        if: steps.signing.outputs.ready == 'true'
+          APP="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/Beer.app"
+          test -d "$APP"
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          ditto "$APP" "$RUNNER_TEMP/ipa/Payload/Beer.app"
+          cd "$RUNNER_TEMP/ipa"
+          /usr/bin/zip -qry "$RUNNER_TEMP/Beer-unsigned.ipa" Payload
+          test -s "$RUNNER_TEMP/Beer-unsigned.ipa"
+      - name: Upload IPA for Feather
         uses: actions/upload-artifact@v4
         with:
-          name: Beer-iOS-IPA
-          path: ${{ runner.temp }}/export/*.ipa
+          name: Beer-unsigned-IPA-for-Feather
+          path: ${{ runner.temp }}/Beer-unsigned.ipa
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 30
