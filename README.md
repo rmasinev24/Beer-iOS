@@ -18,3 +18,6 @@ Add repository Actions secrets:
 - `KEYCHAIN_PASSWORD`: temporary CI keychain password
 
 Bundle ID: `com.rmasinev24.Beer`. Ad Hoc profile must include your iPhone UDID. Never commit signing material.
+
+
+CI workflow is configured in `.github/workflows/ios.yml`.
